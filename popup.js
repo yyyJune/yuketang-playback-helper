@@ -4,7 +4,8 @@ const byId = (id) => document.getElementById(id);
 const statusText = byId("status");
 const current = byId("current");
 const toggle = byId("toggle");
-const courseLink = byId("open-course");
+const pageEnabled = byId("page-enabled");
+const setupHint = "请先登录雨课堂并打开课程视频或测验，再开启此页。";
 const useHighestSpeed = byId("use-highest-speed");
 const speedStatus = byId("speed-status");
 const speedNotice = byId("speed-notice");
@@ -21,31 +22,39 @@ const previous = byId("previous");
 const next = byId("next");
 
 let tabId;
-let busy = true;
+let updating = false;
+let switchRevision = 0;
 let catalog = [];
 let catalogKey = "";
 
 async function send(action = "state", fields = {}) {
   if (tabId == null) return null;
   try {
-    return await chrome.tabs.sendMessage(tabId, { target: "yuketang-course", action, ...fields });
+    return await chrome.tabs.sendMessage(tabId, { target: "yuketang-course", action, ...fields }, { frameId: 0 });
   } catch {
+    if (action === "set-enabled" && fields.enabled) {
+      return { status: "未识别到课程。请登录后打开课程视频或测验，再开启此页。" };
+    }
     return null;
   }
 }
 
 function render(state) {
-  const onCourse = Boolean(state && !state.error);
-  statusText.textContent = state?.error ?? state?.status ?? "请在课程页使用。已打开课程时，请刷新页面。";
+  const onCourse = state?.enabled === true;
+  const onVideo = onCourse && state.page === "video";
+  pageEnabled.checked = onCourse;
+  statusText.textContent = state?.error ?? state?.status ?? setupHint;
+  byId("player-controls").hidden = !onVideo;
+  byId("quiz-controls").hidden = !onCourse;
+  skip.disabled = background.disabled = keepAwake.disabled = !onVideo;
+  quizEnabled.disabled = !onCourse;
   current.hidden = !state?.currentTitle;
   current.textContent = state?.currentTitle ?? "";
-  toggle.hidden = !onCourse;
-  toggle.disabled = !state?.active && state?.page !== "video";
+  toggle.disabled = !onVideo;
   toggle.classList.toggle("running", Boolean(state?.active));
   toggle.textContent = state?.active ? "停止连播" : "开始连播";
-  courseLink.hidden = onCourse;
-  byId("speed-controls").hidden = state?.page !== "video";
-  useHighestSpeed.disabled = state?.page !== "video";
+  byId("speed-controls").hidden = !onVideo;
+  useHighestSpeed.disabled = !onVideo;
   const highest = Number.isFinite(state?.maximumRate) ? `最高 ${state.maximumRate}×` : "";
   const actual = Number.isFinite(state?.actualRate) ? `当前 ${state.actualRate}×` : "加载中…";
   const displayedRate = [highest, actual].filter(Boolean).join(" · ");
@@ -57,7 +66,7 @@ function render(state) {
     state?.powerError ? "暂时无法保持系统运行，播放仍按浏览器设置进行。" : "";
   powerStatus.hidden = !powerStatus.textContent;
 
-  byId("quiz-tools").hidden = !quizEnabled.checked;
+  byId("quiz-tools").hidden = !onCourse || !quizEnabled.checked;
   catalog = state?.quizzes ?? [];
   const key = JSON.stringify(catalog);
   if (key !== catalogKey) {
@@ -78,14 +87,27 @@ function render(state) {
 }
 
 async function update(action, fields) {
-  if (busy) return;
-  busy = true;
+  if (updating || pageEnabled.disabled) return;
+  const revision = switchRevision;
+  updating = true;
   try {
-    render(await send(action, fields));
+    const state = await send(action, fields);
+    if (revision === switchRevision) render(state);
   } finally {
-    busy = false;
+    updating = false;
   }
 }
+
+pageEnabled.addEventListener("change", async () => {
+  const enabled = pageEnabled.checked;
+  switchRevision++;
+  pageEnabled.disabled = true;
+  try {
+    render(await send("set-enabled", { enabled }));
+  } finally {
+    pageEnabled.disabled = false;
+  }
+});
 
 toggle.addEventListener("click", () => void update("toggle"));
 useHighestSpeed.addEventListener("click", () => void update("use-highest-speed"));
@@ -132,7 +154,7 @@ quizEnabled.addEventListener("change", async () => {
     quizEnabled.checked = !quizEnabled.checked;
     statusText.textContent = "测验辅助设置未能保存";
   } finally {
-    quizEnabled.disabled = false;
+    quizEnabled.disabled = !pageEnabled.checked;
   }
 });
 
@@ -151,10 +173,11 @@ async function initialize() {
   } catch {
     render(null);
   } finally {
-    busy = false;
-    skip.disabled = background.disabled = keepAwake.disabled = quizEnabled.disabled = false;
+    pageEnabled.disabled = false;
   }
-  setInterval(() => void update(), 900);
+  setInterval(() => {
+    if (pageEnabled.checked) void update();
+  }, 900);
 }
 
 void initialize();

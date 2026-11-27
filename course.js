@@ -10,11 +10,12 @@
 
   let run = null;
   let status = "连播未开启";
-  let directoryWork = null;
+  let activation = null;
+  const quizShortcuts = createQuizShortcuts(quizDocument);
   const defaults = { skipCompleted: true, quizEnabled: false, backgroundPlayback: true, keepSystemAwake: true };
   const speed = createPlaybackSpeedController(
     () => {
-      if (!chrome.runtime.id || run?.switching || pageType() !== "video") return null;
+      if (!activation || !chrome.runtime.id || run?.switching || pageType() !== "video") return null;
       const video = document.querySelector(videoSelector);
       if (run?.track?.video === video && run.track.path !== location.pathname) return null;
       return video;
@@ -31,6 +32,7 @@
       for (const key of Object.keys(defaults)) {
         if (changes[key]) settings[key] = changes[key].newValue ?? defaults[key];
       }
+      if (changes.quizEnabled) syncQuizShortcuts();
       wake();
     });
   });
@@ -61,10 +63,12 @@
   }
 
   function expandDirectory() {
-    if (directoryWork) return directoryWork;
-    directoryWork = (async () => {
+    const owner = activation;
+    if (!owner || pageType() === "other") return;
+    if (owner.directoryWork) return owner.directoryWork;
+    owner.directoryWork = (async () => {
       const expanded = new Set();
-      for (let level = 0; level < 8; level++) {
+      for (let level = 0; level < 8 && activation === owner && pageType() !== "other"; level++) {
         const { collapsed, filtered } = directory();
         if (filtered || collapsed.length === 0) break;
         const pending = collapsed.filter((title) => !expanded.has(title));
@@ -75,8 +79,8 @@
         }
         await wait(100);
       }
-    })().finally(() => { directoryWork = null; });
-    return directoryWork;
+    })().finally(() => { owner.directoryWork = null; });
+    return owner.directoryWork;
   }
 
   function completed(row) {
@@ -91,10 +95,20 @@
       clearInterval(run.interval);
       if (chrome.runtime.id) void sendSession(run, "stop").catch(() => {});
     }
-    playerChanges.disconnect();
     speed.setAutomatic(false);
     run = null;
     status = message;
+  }
+
+  function disablePage() {
+    activation = null;
+    pageChanges.disconnect();
+    quizShortcuts.attach(null);
+    stop("连播未开启");
+  }
+
+  function checkPage() {
+    if (activation && (pageType() === "other" || !document.querySelector(directorySelector))) disablePage();
   }
 
   function currentEnding(runState, track) {
@@ -224,6 +238,7 @@
   }
 
   function tick() {
+    checkPage();
     updatePlayback();
     if (run) {
       speed.refresh();
@@ -319,8 +334,10 @@
     });
   }
 
-  // Media events and player insertion also wake the controller when timers slow down in a hidden tab.
-  const playerChanges = new MutationObserver((records) => {
+  // Detect route changes and wake playback when the site inserts a new player.
+  const pageChanges = new MutationObserver((records) => {
+    checkPage();
+    if (!run) return;
     if (run?.track?.video.isConnected && run.track.path === location.pathname && !run.switching) return;
     if (records.some(({ addedNodes, removedNodes }) => [...addedNodes, ...removedNodes].some((node) =>
       node.nodeType === Node.ELEMENT_NODE &&
@@ -343,7 +360,7 @@
   }
 
   function handleSpeedMedia(event) {
-    if (event.isTrusted && event.target.matches?.(videoSelector)) speed.handleEvent(event);
+    if (activation && event.isTrusted && event.target.matches?.(videoSelector)) speed.handleEvent(event);
   }
 
   for (const name of ["loadstart", "loadedmetadata", "canplay", "playing"]) {
@@ -397,7 +414,14 @@
     }
     setEnvironment();
   });
-  window.addEventListener("pagehide", () => stop("已离开课程页，连播已停止"));
+  window.addEventListener("pagehide", disablePage);
+  window.addEventListener("popstate", () => {
+    checkPage();
+    syncQuizShortcuts();
+  });
+  document.addEventListener("load", (event) => {
+    if (activation && event.target.id === "iframeExerciseId") syncQuizShortcuts();
+  }, true);
 
   function markManualPause() {
     const track = run?.track;
@@ -420,29 +444,53 @@
         (event.code === "Space" && event.target.closest?.(".xt_video_player_wrap"))) markManualPause();
   }, true);
 
-  function quizDocument() {
-    if (!settings.quizEnabled || pageType() !== "exercise") return null;
+  function quizFrame() {
     const frame = document.querySelector("iframe#iframeExerciseId");
     if (!frame) return null;
     try {
       const url = new URL(frame.src, location.href);
-      if (url.origin === location.origin && url.pathname.startsWith(framePath)) return frame.contentDocument;
+      if (url.origin === location.origin && url.pathname.startsWith(framePath)) return frame;
     } catch {
       return null;
     }
     return null;
   }
 
+  function quizDocument() {
+    if (!activation || !settings.quizEnabled || pageType() !== "exercise") return null;
+    return quizFrame()?.contentDocument ?? null;
+  }
+
+  function syncQuizShortcuts() {
+    quizShortcuts.attach(quizDocument());
+  }
+
+  function enablePage() {
+    if (activation) return true;
+    const page = pageType();
+    const player = page === "video" && document.querySelector(videoSelector);
+    const frame = page === "exercise" && quizFrame();
+    if ((!player && !frame) || !document.querySelector(directorySelector)) return false;
+    activation = { directoryWork: null };
+    status = "连播未开启";
+    pageChanges.observe(document.body, { childList: true, subtree: true });
+    return true;
+  }
+
   function snapshot() {
+    if (!activation) return { enabled: false, active: false, quizzes: [] };
+    const page = pageType();
     const { rows, collapsed, filtered } = directory();
     const current = rows.find((row) => row.element.classList.contains("is-active"));
     const quizzes = settings.quizEnabled ? rows.flatMap((row, index) =>
       row.type === "作业" && row.title.includes("测验") ? [{ index, title: row.title }] : []) : [];
     const quiz = quizDocument();
+    quizShortcuts.attach(quiz);
     return {
-      page: pageType(),
+      enabled: true,
+      page,
       active: Boolean(run),
-      status,
+      status: page === "exercise" ? "已启用当前测验页面" : status,
       ...speed.snapshot(),
       powerActive: Boolean(run?.powerActive),
       powerError: Boolean(run && settings.keepSystemAwake && !run.registered && run.retryAfter),
@@ -457,8 +505,23 @@
   }
 
   async function command(message) {
+    checkPage();
+    if (message.action === "set-enabled") {
+      if (message.enabled !== true) disablePage();
+      else if (!enablePage()) {
+        return { enabled: false, status: "未识别到播放器或测验。请登录并打开本课程，等页面加载后再开启。" };
+      }
+      return snapshot();
+    }
+    const owner = activation;
+    if (!owner) return snapshot();
     // Storage changes normally arrive immediately, but a popup action can race their delivery.
-    if (message.action.startsWith("quiz")) settings.quizEnabled = (await chrome.storage.local.get({ quizEnabled: false })).quizEnabled;
+    if (message.action.startsWith("quiz")) {
+      const saved = await chrome.storage.local.get({ quizEnabled: false });
+      checkPage();
+      if (activation !== owner) return snapshot();
+      settings.quizEnabled = saved.quizEnabled;
+    }
     if (message.action === "use-highest-speed" && pageType() === "video") speed.useHighest();
 
     if (message.action === "toggle") {
@@ -470,7 +533,6 @@
           registered: false, requestInFlight: false, lastHold: null, powerActive: false, retryAfter: 0, renewAfter: 0
         };
         speed.setAutomatic(true);
-        playerChanges.observe(document.body, { childList: true, subtree: true });
         tick();
       }
     }

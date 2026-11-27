@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "雨课堂连播助手",
-  "version": "1.4.1",
-  "description": "按青科大雨课堂课程目录连续播放视频，自动选择每节视频提供的最高倍速。",
+  "version": "1.5.0",
+  "description": "登录青科大雨课堂并启用当前课程页面后，按目录连播并选择网页提供的最高倍速。",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "power", "idle", "alarms"],
   "background": { "service_worker": "background.js" },
@@ -14,14 +14,11 @@
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "content_scripts": [
     {
-      "matches": ["https://qustgrad.yuketang.cn/ai-workspace/lms-graph/33863006/*"],
-      "js": ["quiz-controls.js", "playback-speed.js", "course.js"],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": ["https://qustgrad.yuketang.cn/v2/web/iframe-exercise/33863006/*"],
-      "js": ["quiz-controls.js", "quiz-shortcuts.js"],
-      "all_frames": true,
+      "matches": [
+        "https://qustgrad.yuketang.cn/ai-workspace/lms-graph/33863006/*",
+        "https://www.yuketang.cn/ai-workspace/lms-graph/33863006/*"
+      ],
+      "js": ["quiz-controls.js", "quiz-shortcuts.js", "playback-speed.js", "course.js"],
       "run_at": "document_idle"
     }
   ]

@@ -3,7 +3,7 @@
 const sessionsKey = "coursePlaybackSessions";
 const expiryAlarm = "course-power-expiry";
 const leaseDuration = 150_000;
-const courseVideo = /^https:\/\/qustgrad\.yuketang\.cn\/ai-workspace\/lms-graph\/33863006\/video\/\d+\/?(?:[?#]|$)/;
+const courseVideo = /^https:\/\/(?:qustgrad|www)\.yuketang\.cn\/ai-workspace\/lms-graph\/33863006\/video\/\d+\/?(?:[?#]|$)/;
 
 // Serialize storage changes across tab events and messages from multiple course tabs.
 let pending = Promise.resolve();
